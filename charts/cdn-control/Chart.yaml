@@ -1,0 +1,11 @@
+apiVersion: v2
+name: cdn-control
+description: Control server of the self-hosted CDN - Laravel panel with PowerDNS for global load balancing
+type: application
+version: 0.1.0
+appVersion: "latest"
+home: https://jwklijnsma.github.io/cdn/
+sources:
+  - https://github.com/jwklijnsma/cdn
+keywords: [cdn, powerdns, gslb, laravel]
+kubeVersion: ">=1.26.0-0"

@@ -1,0 +1,173 @@
+{{- if .Values.powerdns.enabled }}
+{{- $name := printf "%s-pdns" (include "cdn-control.fullname" .) }}
+{{- $ns := index .Values.nameservers 0 }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels: {{- include "cdn-control.labels" . | nindent 4 }}
+data:
+  # Replaces the image's pdns.conf. The API key comes from PDNS_AUTH_API_KEY: the image
+  # writes it to pdns.d/_api.conf, included at the end.
+  pdns.conf: |
+    launch=lmdb{{ if .Values.powerdns.geoip.enabled }},geoip{{ end }}
+    lmdb-filename=/var/lib/powerdns/pdns.lmdb
+    local-address=0.0.0.0,::
+    local-port=5353
+    api=yes
+    webserver=yes
+    webserver-address=0.0.0.0
+    webserver-port=8081
+    webserver-allow-from=0.0.0.0/0,::/0
+    enable-lua-records=yes
+    lua-health-checks-interval={{ .Values.powerdns.healthCheckInterval }}
+    edns-subnet-processing=yes
+    default-soa-content={{ $ns }} hostmaster.@ 0 10800 3600 604800 3600
+    version-string=anonymous
+    {{- if .Values.powerdns.geoip.enabled }}
+    geoip-database-files=mmdb:/geoip/{{ .Values.powerdns.geoip.file }}
+    geoip-zones-file=/etc/powerdns/geo-zones.yaml
+    {{- end }}
+    {{- with .Values.powerdns.extraConfig }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    include-dir=/etc/powerdns/pdns.d
+  # The geoip backend only lends its database to the LUA records; it serves no zones itself.
+  geo-zones.yaml: |
+    domains: []
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "cdn-control.labels" . | nindent 4 }}
+    app.kubernetes.io/component: powerdns
+spec:
+  serviceName: {{ $name }}-api
+  replicas: 1
+  selector:
+    matchLabels: {{- include "cdn-control.selector" . | nindent 6 }}
+      app.kubernetes.io/component: powerdns
+  template:
+    metadata:
+      labels: {{- include "cdn-control.selector" . | nindent 8 }}
+        app.kubernetes.io/component: powerdns
+      annotations:
+        checksum/config: {{ toYaml .Values.powerdns | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 953
+        runAsGroup: 953
+        fsGroup: 953
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: powerdns
+          image: "{{ .Values.powerdns.image.repository }}:{{ .Values.powerdns.image.tag }}"
+          imagePullPolicy: {{ .Values.powerdns.image.pullPolicy }}
+          env:
+            - name: PDNS_AUTH_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ include "cdn-control.secretName" . }}, key: pdns-api-key } }
+          ports:
+            - { name: dns-udp, containerPort: 5353, protocol: UDP }
+            - { name: dns-tcp, containerPort: 5353, protocol: TCP }
+            - { name: api, containerPort: 8081 }
+          readinessProbe:
+            tcpSocket: { port: dns-tcp }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: dns-tcp }
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources: {{- toYaml .Values.powerdns.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/powerdns/pdns.conf, subPath: pdns.conf, readOnly: true }
+            - { name: config, mountPath: /etc/powerdns/geo-zones.yaml, subPath: geo-zones.yaml, readOnly: true }
+            - { name: data, mountPath: /var/lib/powerdns }
+            {{- if .Values.powerdns.geoip.enabled }}
+            - { name: geoip, mountPath: /geoip, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: { name: {{ $name }} }
+        {{- if .Values.powerdns.geoip.enabled }}
+        - name: geoip
+          persistentVolumeClaim:
+            claimName: {{ required "powerdns.geoip.existingClaim is required when geoip is enabled" .Values.powerdns.geoip.existingClaim }}
+            readOnly: true
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.powerdns.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.powerdns.persistence.size }}
+---
+# The nameserver: register the address of this service at your registrar (glue records).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-dns
+  labels: {{- include "cdn-control.labels" . | nindent 4 }}
+  {{- with .Values.powerdns.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.powerdns.service.type }}
+  {{- if ne .Values.powerdns.service.type "ClusterIP" }}
+  externalTrafficPolicy: {{ .Values.powerdns.service.externalTrafficPolicy }}
+  {{- end }}
+  {{- with .Values.powerdns.service.loadBalancerIP }}
+  loadBalancerIP: {{ . | quote }}
+  {{- end }}
+  selector: {{- include "cdn-control.selector" . | nindent 4 }}
+    app.kubernetes.io/component: powerdns
+  ports:
+    - { name: dns-udp, port: 53, targetPort: dns-udp, protocol: UDP }
+    - { name: dns-tcp, port: 53, targetPort: dns-tcp, protocol: TCP }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-api
+  labels: {{- include "cdn-control.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "cdn-control.selector" . | nindent 4 }}
+    app.kubernetes.io/component: powerdns
+  ports:
+    - { name: api, port: 8081, targetPort: api }
+{{- if .Values.networkPolicy.enabled }}
+---
+# DNS is public; the API that can rewrite every zone is for the panel only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "cdn-control.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "cdn-control.selector" . | nindent 6 }}
+      app.kubernetes.io/component: powerdns
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { port: 5353, protocol: UDP }
+        - { port: 5353, protocol: TCP }
+    - from:
+        - podSelector:
+            matchLabels: {{- include "cdn-control.selector" . | nindent 14 }}
+              app.kubernetes.io/component: panel
+      ports:
+        - { port: 8081, protocol: TCP }
+{{- end }}
+{{- end }}

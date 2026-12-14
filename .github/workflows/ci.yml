@@ -1,0 +1,94 @@
+name: ci
+
+# Tests the CDN: code style (Pint), the PHPUnit suite (PowerDNS is faked), the shell scripts
+# of the edge and the Helm charts. No secrets; safe for every push and pull request.
+# The images and the end-to-end test (real PowerDNS, real nginx) are in docker.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # Called by release.yml, so a release is only tagged on a commit that passes.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  php:
+    runs-on: ${{ vars.CDN_RUNNER == 'self-hosted' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","projects"]') || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.3", "8.4", "8.5"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: intl, pdo_sqlite, mbstring, openssl
+          coverage: none
+          tools: composer:v2
+      - name: Composer
+        run: composer install --no-interaction --no-progress --prefer-dist
+      - name: Pint
+        run: vendor/bin/pint --test
+      - name: PHPUnit
+        run: vendor/bin/phpunit --display-warnings --display-deprecations --display-notices
+      - name: Routes and views compile
+        run: |
+          php artisan route:list --no-interaction > /dev/null
+          php artisan view:cache --no-interaction
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: shellcheck
+        run: shellcheck edge/*.sh docker/*.sh tests/e2e/*.sh
+      - name: The edge scripts stay POSIX sh (busybox on the edge image)
+        run: |
+          for f in edge/*.sh docker/*.sh; do sh -n "$f"; done
+          sudo apt-get install -y -q busybox-static >/dev/null
+          for f in edge/cdn-agent.sh edge/entrypoint.sh docker/entrypoint.sh; do busybox sh -n "$f"; done
+
+  charts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: helm lint
+        run: |
+          helm lint --strict charts/cdn-control
+          helm lint --strict charts/cdn-edge --set token=cdn_test
+      - name: Render and validate against the Kubernetes API schemas
+        run: |
+          set -euo pipefail
+          curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz | tar -xz -C /tmp kubeconform
+          render() { helm template test "$@" | /tmp/kubeconform -strict -summary -kubernetes-version 1.31.0; }
+          render charts/cdn-control
+          render charts/cdn-control --set ingress.enabled=true --set powerdns.geoip.enabled=true --set powerdns.geoip.existingClaim=geoip
+          render charts/cdn-control --set database.type=pgsql --set database.host=postgres --set database.password=x --set replicaCount=2
+          render charts/cdn-control --set powerdns.enabled=false --set powerdns.externalUrl=http://pdns.example:8081 --set existingSecret=cdn
+          render charts/cdn-edge --set token=cdn_test
+          render charts/cdn-edge --set existingSecret=edge --set replicaCount=1
+      - name: Unsafe settings are refused
+        run: |
+          refused() { if helm template test "$@" >/dev/null 2>&1; then echo "::error::should have been refused: $*"; exit 1; fi; }
+          refused charts/cdn-control --set replicaCount=2
+          refused charts/cdn-edge --set token=x --set controlUrl=http://cdn.example
+          refused charts/cdn-edge

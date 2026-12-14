@@ -1,0 +1,87 @@
+{{- $sqlite := eq .Values.database.type "sqlite" }}
+{{- if and $sqlite (gt (int .Values.replicaCount) 1) }}
+{{- fail "replicaCount > 1 needs database.type=pgsql: SQLite lives on one volume" }}
+{{- end }}
+{{- $image := printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cdn-control.fullname" . }}
+  labels: {{- include "cdn-control.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: {{ ternary "Recreate" "RollingUpdate" $sqlite }}
+  selector:
+    matchLabels: {{- include "cdn-control.selector" . | nindent 6 }}
+      app.kubernetes.io/component: panel
+  template:
+    metadata:
+      labels: {{- include "cdn-control.selector" . | nindent 8 }}
+        app.kubernetes.io/component: panel
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: panel
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env: {{- include "cdn-control.env" . | nindent 12 }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          startupProbe:
+            httpGet: { path: /up, port: http }
+            periodSeconds: 3
+            failureThreshold: 40
+          livenessProbe:
+            httpGet: { path: /up, port: http }
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /up, port: http }
+            periodSeconds: 10
+          securityContext: {{- include "cdn-control.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp-panel, mountPath: /tmp }
+        # Repairs DNS drift every five minutes and prunes old audit entries.
+        - name: scheduler
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["php", "artisan", "schedule:work"]
+          env: {{- include "cdn-control.env" . | nindent 12 }}
+          securityContext: {{- include "cdn-control.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.schedulerResources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp-scheduler, mountPath: /tmp }
+      volumes:
+        - name: data
+          {{- if and $sqlite .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (include "cdn-control.fullname" .) .Values.persistence.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - { name: tmp-panel, emptyDir: {} }
+        - { name: tmp-scheduler, emptyDir: {} }
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

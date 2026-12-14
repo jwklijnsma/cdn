@@ -1,0 +1,18 @@
+# Additions to deploy/docker-compose.yml for the end-to-end test: fixed addresses (the edge
+# node and the origin are registered by address) and the edge's HTTPS port.
+services:
+  control:
+    networks: { default: { ipv4_address: 172.30.53.5 } }
+  powerdns:
+    networks: { default: { ipv4_address: 172.30.53.6 } }
+  edge:
+    networks: { default: { ipv4_address: 172.30.53.10 } }
+    ports: ["8443:443"]
+  origin:
+    networks: { default: { ipv4_address: 172.30.53.20 } }
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.53.0/24
