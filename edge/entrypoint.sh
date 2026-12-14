@@ -28,6 +28,7 @@ nginx_pid=$!
 /usr/local/bin/cdn-agent &
 agent_pid=$!
 
+# shellcheck disable=SC2329  # called by the trap below
 stop() {
   kill -TERM "$agent_pid" 2>/dev/null || true
   nginx -s quit 2>/dev/null || kill -TERM "$nginx_pid" 2>/dev/null || true

@@ -31,7 +31,7 @@ abstract class TestCase extends BaseTestCase
         Http::fake([
             'pdns.test:8081/api/v1/servers/localhost/zones' => Http::response(['id' => 'x'], 201),
             'pdns.test:8081/api/v1/servers/localhost/zones/*' => function ($request) {
-                return $request->method() === 'GET'
+                return strtoupper($request->method()) === 'GET'
                     ? Http::response(['rrsets' => [
                         ['name' => 'example.com.', 'type' => 'SOA', 'ttl' => 3600, 'records' => [['content' => 'ns1.example.net. hostmaster.example.net. 1 10800 3600 604800 3600']]],
                         ['name' => 'example.com.', 'type' => 'NS', 'ttl' => 3600, 'records' => [['content' => 'ns1.example.net.']]],

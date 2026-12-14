@@ -48,6 +48,6 @@ class EdgeController extends Controller
             'certs' => $changed ? (object) $built['certs'] : null,
             'purge' => $purges['pending'],
             'purge_latest' => $purges['latest'],
-        ]);
+        ])->header('Cache-Control', 'no-store'); // the answer can hold private keys
     }
 }

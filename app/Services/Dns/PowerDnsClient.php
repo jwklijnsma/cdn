@@ -75,7 +75,8 @@ class PowerDnsClient
             throw new PowerDnsException('PowerDNS is not configured (CDN_PDNS_URL / CDN_PDNS_API_KEY).');
         }
         try {
-            return $this->request()->send($method, $path, $data === [] ? [] : ['json' => $data]);
+            // Upper case: HTTP methods are case-sensitive and not every HTTP client normalises them.
+            return $this->request()->send(strtoupper($method), $path, $data === [] ? [] : ['json' => $data]);
         } catch (ConnectionException $e) {
             throw new PowerDnsException('PowerDNS is not reachable: '.$e->getMessage(), previous: $e);
         }
