@@ -1,0 +1,11 @@
+apiVersion: v2
+name: cdn-edge
+description: Edge node of the self-hosted CDN for Kubernetes - caching nginx configured by the control server
+type: application
+version: 0.1.0
+appVersion: "latest"
+home: https://jwklijnsma.github.io/cdn/
+sources:
+  - https://github.com/jwklijnsma/cdn
+keywords: [cdn, edge, nginx, cache]
+kubeVersion: ">=1.26.0-0"

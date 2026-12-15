@@ -1,0 +1,92 @@
+# CDN documentation - built with Zensical (https://zensical.org)
+#   pip install -r requirements-docs.txt
+#   zensical serve            # preview on http://localhost:8000
+#   zensical build --strict   # what CI runs
+
+[project]
+site_name = "CDN"
+site_description = "Self-hosted multi-provider CDN: a control panel, PowerDNS global load balancing and nginx edge nodes on VMs or Kubernetes"
+site_url = "https://jwklijnsma.github.io/cdn/"
+repo_url = "https://github.com/jwklijnsma/cdn"
+repo_name = "jwklijnsma/cdn"
+edit_uri = "edit/main/docs/"
+copyright = "CDN - MIT licensed"
+
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = [
+    { "Try it with Docker Compose" = "getting-started/quickstart.md" },
+    { "First website" = "getting-started/first-website.md" },
+  ] },
+  { "Install" = [
+    { "Control server on Kubernetes" = "install/kubernetes.md" },
+    { "Edge node on Kubernetes" = "install/edge-kubernetes.md" },
+    { "Edge node on a VM" = "install/edge-vm.md" },
+    { "Nameservers and PowerDNS" = "install/powerdns.md" },
+  ] },
+  { "Using the panel" = [
+    { "DNS and proxied names" = "guide/dns.md" },
+    { "Global load balancing" = "guide/load-balancing.md" },
+    { "Caching and purging" = "guide/caching.md" },
+    { "SSL/TLS and origin" = "guide/tls.md" },
+    { "Users and roles" = "guide/users.md" },
+  ] },
+  { "Security" = "security.md" },
+  { "Reference" = [
+    { "How it works" = "reference/how-it-works.md" },
+    { "Configuration" = "reference/configuration.md" },
+    { "Limits and roadmap" = "reference/limits.md" },
+    { "Development and tests" = "reference/development.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+features = [
+  "content.action.edit",
+  "content.code.annotate",
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "search.highlight",
+]
+
+[project.theme.icon]
+logo = "material/earth"
+repo = "fontawesome/brands/github"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "red"
+accent = "deep orange"
+toggle.icon = "material/weather-night"
+toggle.name = "Dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "red"
+accent = "deep orange"
+toggle.icon = "material/weather-sunny"
+toggle.name = "Light mode"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.snippets = {}
+pymdownx.tabbed.alternate_style = true
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]

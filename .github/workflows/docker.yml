@@ -1,0 +1,197 @@
+name: docker
+
+# Builds the two images (cdn-control: the panel, cdn-edge: nginx + agent), runs the
+# end-to-end test on them (tests/e2e/run.sh: real PowerDNS, a real edge node and an origin)
+# and pushes ghcr.io/<owner>/cdn-control and cdn-edge on main and on releases.
+# A release also publishes the Helm charts to oci://ghcr.io/<owner>/charts.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+  # Called by the release workflow: a tag pushed with GITHUB_TOKEN does not start
+  # other workflows, so the release builds its images through this instead.
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref or commit to build
+        type: string
+        required: true
+      version:
+        description: Release version X.Y.Z, tagged as X.Y.Z and X.Y
+        type: string
+        required: false
+      dry_run:
+        description: Build and test, push nothing
+        type: boolean
+        default: false
+
+concurrency:
+  group: docker-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+  PLATFORMS: linux/amd64,linux/arm64
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ${{ vars.CDN_RUNNER == 'self-hosted' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","projects"]') || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - id: rev
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - id: control
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/cdn-control
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=v${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=sha-${{ steps.rev.outputs.short }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+
+      - id: edge
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/cdn-edge
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=v${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=sha-${{ steps.rev.outputs.short }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+
+      # 1. amd64 only, loaded, so the end-to-end test runs the real images.
+      - name: Build test image (control)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ghcr.io/jwklijnsma/cdn-control:e2e
+          build-args: |
+            APP_VERSION=${{ inputs.version || steps.control.outputs.version }}
+          cache-from: type=gha,scope=control
+          cache-to: type=gha,mode=max,scope=control
+
+      - name: Build test image (edge)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: edge/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: ghcr.io/jwklijnsma/cdn-edge:e2e
+          build-args: |
+            APP_VERSION=${{ inputs.version || steps.edge.outputs.version }}
+          cache-from: type=gha,scope=edge
+          cache-to: type=gha,mode=max,scope=edge
+
+      - name: End-to-end test
+        run: tests/e2e/run.sh
+
+      - name: Container logs
+        if: always()
+        run: tests/e2e/run.sh logs || true
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request' && !inputs.dry_run
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 2. Multi-arch (amd64 from the cache above); pushed except on PRs and dry runs.
+      - name: Build and push (control)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: ${{ github.event_name != 'pull_request' && !inputs.dry_run }}
+          tags: ${{ steps.control.outputs.tags }}
+          labels: ${{ steps.control.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ inputs.version || steps.control.outputs.version }}
+          cache-from: type=gha,scope=control
+          cache-to: type=gha,mode=max,scope=control
+          provenance: mode=max
+          sbom: true
+
+      - name: Build and push (edge)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: edge/Dockerfile
+          platforms: ${{ env.PLATFORMS }}
+          push: ${{ github.event_name != 'pull_request' && !inputs.dry_run }}
+          tags: ${{ steps.edge.outputs.tags }}
+          labels: ${{ steps.edge.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ inputs.version || steps.edge.outputs.version }}
+          cache-from: type=gha,scope=edge
+          cache-to: type=gha,mode=max,scope=edge
+          provenance: mode=max
+          sbom: true
+
+      # 3. A release also publishes the charts, with the release as chart and app version.
+      - name: Helm charts
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+          PUSH: ${{ !inputs.dry_run }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          command -v helm >/dev/null || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          if [ "$PUSH" = true ]; then echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GH_ACTOR" --password-stdin; fi
+          mkdir -p dist
+          for chart in cdn-control cdn-edge; do
+            helm package "charts/$chart" --version "$VERSION" --app-version "$VERSION" --destination dist
+            if [ "$PUSH" = true ]; then
+              helm push "dist/$chart-$VERSION.tgz" "oci://${REGISTRY,,}/charts"
+            fi
+          done
+
+      - name: Summary
+        if: github.event_name != 'pull_request'
+        run: |
+          {
+            if [ "${{ inputs.dry_run }}" = true ]; then echo "### Dry run: built, not pushed"; else echo "### Published"; fi
+            echo '```'
+            echo "${{ steps.control.outputs.tags }}"
+            echo "${{ steps.edge.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,142 @@
+{{- if and (not (hasPrefix "https://" .Values.controlUrl)) (not .Values.allowHttpControl) }}
+{{- fail "controlUrl must be https (the token and private keys travel over it); set allowHttpControl=true only for a lab" }}
+{{- end }}
+{{- if not .Values.existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "cdn-edge.fullname" . }}
+  labels: {{- include "cdn-edge.labels" . | nindent 4 }}
+type: Opaque
+data:
+  token: {{ required "token (the node token from the panel) or existingSecret is required" .Values.token | b64enc }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cdn-edge.fullname" . }}
+  labels: {{- include "cdn-edge.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels: {{- include "cdn-edge.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "cdn-edge.selector" . | nindent 8 }}
+      annotations:
+        checksum/token: {{ .Values.token | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+        # nginx runs as a normal user and still listens on 80 and 443.
+        sysctls:
+          - { name: net.ipv4.ip_unprivileged_port_start, value: "0" }
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: edge
+          image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: CDN_CONTROL_URL
+              value: {{ .Values.controlUrl | quote }}
+            - name: CDN_TOKEN_FILE
+              value: /run/secrets/cdn/token
+            - name: CDN_CACHE_SIZE
+              value: {{ .Values.cache.size | quote }}
+            {{- if .Values.allowHttpControl }}
+            - name: CDN_ALLOW_HTTP
+              value: "1"
+            {{- end }}
+          ports:
+            - { name: http, containerPort: 80 }
+            - { name: https, containerPort: 443 }
+          startupProbe:
+            httpGet: { path: /.cdn/health, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /.cdn/health, port: http }
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /.cdn/health, port: http }
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: token, mountPath: /run/secrets/cdn, readOnly: true }
+            - { name: config, mountPath: /etc/nginx/cdn }
+            - { name: cache, mountPath: /var/cache/nginx }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: token
+          secret:
+            secretName: {{ include "cdn-edge.secretName" . }}
+            defaultMode: 0440
+        - { name: config, emptyDir: { medium: Memory, sizeLimit: 16Mi } }   # holds private keys: memory only
+        - { name: cache, emptyDir: { sizeLimit: {{ .Values.cache.volumeSize | quote }} } }
+        - { name: tmp, emptyDir: {} }
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- if .Values.affinity }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+        {{- else }}
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "cdn-edge.selector" . | nindent 20 }}
+        {{- end }}
+---
+# Visitors arrive here: use the address of this service as the address of the node in the panel.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cdn-edge.fullname" . }}
+  labels: {{- include "cdn-edge.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- if ne .Values.service.type "ClusterIP" }}
+  externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
+  {{- end }}
+  {{- with .Values.service.loadBalancerIP }}
+  loadBalancerIP: {{ . | quote }}
+  {{- end }}
+  selector: {{- include "cdn-edge.selector" . | nindent 4 }}
+  ports:
+    - { name: http, port: 80, targetPort: http }
+    - { name: https, port: 443, targetPort: https }
+{{- if and .Values.podDisruptionBudget.enabled (gt (int .Values.replicaCount) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "cdn-edge.fullname" . }}
+  labels: {{- include "cdn-edge.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {{- include "cdn-edge.selector" . | nindent 6 }}
+{{- end }}

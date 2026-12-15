@@ -1,0 +1,24 @@
+The CDN control server is starting.
+
+Panel:   {{ .Values.panelUrl }}
+Sign in: {{ .Values.admin.email }}
+{{- if and (not .Values.admin.password) (not .Values.existingSecret) }}
+Password (generated):
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "cdn-control.fullname" . }} -o jsonpath='{.data.admin-password}' | base64 -d; echo
+{{- end }}
+{{- if .Values.security.require2fa }}
+You are asked to set up two-factor authentication at the first sign-in.
+{{- end }}
+{{- if .Values.powerdns.enabled }}
+
+Nameserver address (register it for {{ join ", " .Values.nameservers }}):
+  kubectl -n {{ .Release.Namespace }} get svc {{ include "cdn-control.fullname" . }}-pdns-dns
+{{- end }}
+{{- if not .Values.ingress.enabled }}
+
+No ingress was created: publish service {{ include "cdn-control.fullname" . }} over HTTPS yourself,
+or try the panel with: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "cdn-control.fullname" . }} 8080:80
+{{- end }}
+
+Next: add a provider and an edge node in the panel, then install the cdn-edge chart or
+container with the token it shows.

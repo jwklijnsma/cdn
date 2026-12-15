@@ -1,0 +1,81 @@
+# The whole CDN on one machine, to try it out: control panel, PowerDNS, one edge node and a
+# demo origin. Run from the repository root:
+#
+#   cp deploy/.env.example deploy/.env      # set the secrets
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# Panel:  http://localhost:8080      DNS: localhost:5300 (udp/tcp)      Edge: http://localhost:8081
+# For production use the Helm charts (charts/) and put the panel behind HTTPS.
+name: cdn
+
+services:
+  control:
+    image: ghcr.io/jwklijnsma/cdn-control:${CDN_VERSION:-latest}
+    build: { context: .., dockerfile: Dockerfile }
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment: &control-env
+      APP_URL: ${CDN_PANEL_URL:-http://localhost:8080}
+      SESSION_SECURE_COOKIE: ${CDN_SECURE_COOKIE:-false}   # true as soon as the panel is behind HTTPS
+      CDN_ADMIN_EMAIL: ${CDN_ADMIN_EMAIL:?set CDN_ADMIN_EMAIL in deploy/.env}
+      CDN_ADMIN_PASSWORD: ${CDN_ADMIN_PASSWORD:?set CDN_ADMIN_PASSWORD in deploy/.env}
+      CDN_PDNS_URL: http://powerdns:8081
+      CDN_PDNS_API_KEY: ${CDN_PDNS_API_KEY:?set CDN_PDNS_API_KEY in deploy/.env}
+      CDN_NAMESERVERS: ${CDN_NAMESERVERS:-ns1.example.net,ns2.example.net}
+      CDN_CONTROL_URL: ${CDN_CONTROL_URL:-http://control:8080}
+      CDN_GEOIP: ${CDN_GEOIP:-false}
+    volumes: [control-data:/data]
+    ports: ["${CDN_PANEL_PORT:-8080}:8080"]
+    depends_on: [powerdns]
+
+  scheduler:
+    image: ghcr.io/jwklijnsma/cdn-control:${CDN_VERSION:-latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["php", "artisan", "schedule:work"]
+    environment: *control-env
+    volumes: [control-data:/data]
+    depends_on: [control]
+
+  powerdns:
+    image: powerdns/pdns-auth-50:latest
+    restart: unless-stopped
+    environment:
+      PDNS_AUTH_API_KEY: ${CDN_PDNS_API_KEY:?set CDN_PDNS_API_KEY in deploy/.env}
+    volumes:
+      - ./pdns/pdns.conf:/etc/powerdns/pdns.conf:ro
+      - pdns-data:/var/lib/powerdns
+    ports:
+      - "${CDN_DNS_PORT:-5300}:5353/udp"
+      - "${CDN_DNS_PORT:-5300}:5353/tcp"
+
+  edge:
+    image: ghcr.io/jwklijnsma/cdn-edge:${CDN_VERSION:-latest}
+    build: { context: .., dockerfile: edge/Dockerfile }
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CDN_CONTROL_URL: http://control:8080
+      CDN_ALLOW_HTTP: "1"          # inside this compose network only
+      CDN_TOKEN: ${CDN_EDGE_TOKEN:-}
+    volumes: [edge-cache:/var/cache/nginx]
+    ports: ["${CDN_EDGE_PORT:-8081}:80"]
+    profiles: [edge]               # start it once you have a node token: --profile edge
+
+  origin:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    restart: unless-stopped
+    volumes: [./origin:/usr/share/nginx/html:ro]
+    profiles: [edge]
+
+volumes:
+  control-data:
+  pdns-data:
+  edge-cache:

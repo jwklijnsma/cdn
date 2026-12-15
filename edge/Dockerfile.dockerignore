@@ -1,0 +1,3 @@
+# The edge image only needs the edge directory.
+*
+!edge

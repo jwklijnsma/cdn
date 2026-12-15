@@ -1,0 +1,105 @@
+# cdn-control: the panel (and, unless you bring your own, PowerDNS).
+# Full walk-through: https://jwklijnsma.github.io/cdn/install/kubernetes/
+
+image:
+  repository: ghcr.io/jwklijnsma/cdn-control
+  tag: ""            # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Public URL of the panel. The edge agents use it too, so it must be reachable from every
+# edge node. Use https: tokens and private keys travel over it.
+panelUrl: "https://cdn-control.example.net"
+
+# First administrator, created on the first start only. Leave the password empty to have
+# one generated (kubectl get secret <release>-cdn-control -o jsonpath='{.data.admin-password}').
+admin:
+  email: "admin@example.com"
+  password: ""
+
+security:
+  require2fa: true          # every user must set up two-factor authentication
+  trustedProxies: ""        # CIDRs of your ingress; empty = private ranges
+
+# Names of your authoritative servers as registered at the registrar.
+nameservers:
+  - ns1.example.net
+  - ns2.example.net
+
+# Bring your own Secret with the keys app-key, pdns-api-key, admin-password and (for
+# PostgreSQL) db-password instead of the generated one.
+existingSecret: ""
+
+database:
+  type: sqlite              # sqlite (one replica, on the volume below) or pgsql
+  host: ""
+  port: 5432
+  name: cdn
+  username: cdn
+  password: ""
+
+replicaCount: 1             # more than 1 needs database.type=pgsql
+
+persistence:                # holds the SQLite database; unused with pgsql
+  enabled: true
+  size: 1Gi
+  storageClass: ""
+  existingClaim: ""
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: "cdn-control.example.net"
+  tls:
+    enabled: true
+    secretName: ""          # defaults to <release>-cdn-control-tls (cert-manager fills it)
+
+resources:
+  requests: { cpu: 100m, memory: 192Mi }
+  limits: { memory: 512Mi }
+schedulerResources:
+  requests: { cpu: 20m, memory: 96Mi }
+  limits: { memory: 256Mi }
+
+networkPolicy:
+  enabled: true             # only the panel may reach the PowerDNS API
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+powerdns:
+  # false: use a PowerDNS you run elsewhere (set externalUrl and the pdns-api-key secret).
+  # It needs enable-lua-records=yes and, for geo steering, a GeoIP database.
+  enabled: true
+  externalUrl: ""
+  image:
+    repository: powerdns/pdns-auth-50
+    tag: latest
+    pullPolicy: IfNotPresent
+  apiKey: ""                # generated when empty
+  healthCheckInterval: 5    # seconds between health checks of the edge nodes
+  service:
+    type: LoadBalancer      # the address you register as nameserver
+    annotations: {}
+    loadBalancerIP: ""
+    # Local keeps the address of the resolver, which geo steering needs.
+    externalTrafficPolicy: Local
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  # Geo steering ("closest node") needs a GeoIP database in MaxMind format (mmdb), for
+  # example GeoLite2-City or DB-IP City Lite. Put it on a PVC and name it here.
+  geoip:
+    enabled: false
+    existingClaim: ""
+    file: GeoLite2-City.mmdb
+  extraConfig: ""           # extra pdns.conf lines
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }

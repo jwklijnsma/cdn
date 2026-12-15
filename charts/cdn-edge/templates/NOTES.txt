@@ -1,0 +1,7 @@
+The edge node is starting and will fetch its configuration from {{ .Values.controlUrl }}.
+
+Address to enter for this node in the panel (EXTERNAL-IP):
+  kubectl -n {{ .Release.Namespace }} get svc {{ include "cdn-edge.fullname" . }}
+
+Follow the agent:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "cdn-edge.fullname" . }} -f

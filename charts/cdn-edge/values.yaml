@@ -1,0 +1,41 @@
+# cdn-edge: one edge node of the CDN, running in this cluster.
+# In the panel: Edge nodes > Add a node (provider of kind "Kubernetes cluster"), with the
+# address of the load balancer this chart creates. The panel then shows the token.
+
+image:
+  repository: ghcr.io/jwklijnsma/cdn-edge
+  tag: ""            # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# URL of the control server, reachable from this cluster. https, unless allowHttpControl.
+controlUrl: "https://cdn-control.example.net"
+allowHttpControl: false     # only for a control server in the same cluster or a lab
+
+# The node token from the panel, or a Secret you created yourself with the key "token".
+token: ""
+existingSecret: ""
+
+replicaCount: 2             # every replica has its own cache
+
+service:
+  type: LoadBalancer
+  annotations: {}
+  loadBalancerIP: ""
+  # Local keeps the visitor's address for X-Forwarded-For and the access log.
+  externalTrafficPolicy: Local
+
+cache:
+  size: 10g                 # nginx max_size (k, m or g)
+  volumeSize: 12Gi          # size limit of the emptyDir that holds it
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits: { memory: 1Gi }
+
+podDisruptionBudget:
+  enabled: true             # keeps one replica up during node drains (replicaCount > 1)
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
